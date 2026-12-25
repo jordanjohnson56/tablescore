@@ -13,7 +13,7 @@ export const MAX_NOMINEES = 20;
 // plus one nudge if Claude finishes without submitting.
 const MAX_CALLS = 6;
 // Models that take the server-side refusal fallback (`fallbacks: "default"`).
-const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-1"]);
+const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-fable-5-1"]);
 
 export class PredictError extends Error {}
 
