@@ -1363,10 +1363,15 @@ function recommendSettingsHtml() {
 /** Rough cost of a run's tokens, from the model's list prices, or null for a model without one. */
 function runCost(run) {
   const u = run.usage;
-  const price = /opus/.test(run.model) ? [4, 20] : /sonnet/.test(run.model) ? [3, 15] : /haiku/.test(run.model) ? [1, 5] : null;
+  // [input, output, cache read] in $ per million tokens.
+  const price = /opus/.test(run.model) ? [4, 20, 0.4]
+    : /sonnet-5-[56]/.test(run.model) ? [2, 10, 0.1]
+    : /sonnet-5/.test(run.model) ? [2, 10, 0.2]
+    : /sonnet/.test(run.model) ? [3, 15, 0.3]
+    : /haiku/.test(run.model) ? [1, 5, 0.1] : null;
   if (!u || !price) return null;
-  const [inp, out] = price.map((x) => x / 1e6);
-  return u.input * inp + u.cacheWrite * inp * 1.25 + u.cacheRead * inp * 0.1 + u.output * out + u.searches * 0.01;
+  const [inp, out, read] = price.map((x) => x / 1e6);
+  return u.input * inp + u.cacheWrite * inp * 1.25 + u.cacheRead * read + u.output * out + u.searches * 0.01;
 }
 
 async function bindRecommendSettings() {
