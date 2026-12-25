@@ -1363,11 +1363,14 @@ function recommendSettingsHtml() {
 /** Rough cost of a run's tokens, from the model's list prices, or null for a model without one. */
 function runCost(run) {
   const u = run.usage;
-  // [input, output, cache read] in $ per million tokens.
-  const price = /opus/.test(run.model) ? [4, 20, 0.4]
+  // [input, output, cache read] in $ per million tokens. Haiku 5 charges more for
+  // prompts over 100K, which a run's summed usage can't show, so it uses the base rate.
+  const price = /opus-5-[56]/.test(run.model) ? [4, 20, 0.2]
+    : /opus/.test(run.model) ? [5, 25, 0.5]
     : /sonnet-5-[56]/.test(run.model) ? [2, 10, 0.1]
     : /sonnet-5/.test(run.model) ? [2, 10, 0.2]
     : /sonnet/.test(run.model) ? [3, 15, 0.3]
+    : /haiku-5/.test(run.model) ? [0.1, 0.5, 0.01]
     : /haiku/.test(run.model) ? [1, 5, 0.1] : null;
   if (!u || !price) return null;
   const [inp, out, read] = price.map((x) => x / 1e6);
