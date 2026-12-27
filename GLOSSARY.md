@@ -11,11 +11,17 @@ The final score for a game: 5 + (weighted average of the rubric criteria − 5) 
 _Avoid_: rating (that word is reserved for BGG ratings)
 
 **Rank**:
-A game's place among the user's scored games, by Tablescore. Expansions and games the main list hides are left out, and ties share a place (1, 1, 3). It ignores the list's filter and search.
+A game's place among the user's scored games, by Tablescore. Expansions and games the main list hides are left out, and ties share a place (1, 1, 3). It ignores the list's filters and search.
 
 **Status**:
 Where a game sits in the user's BGG collection (Owned, Preordered, Prev. owned, Wishlist, Want to play). It belongs to BGG and a sync overwrites it.
 _Avoid_: using it for anything the app decides
+
+**To score**:
+A game that has been played, has no Tablescore yet and isn't marked Won't score.
+
+**Update BGG**:
+Going through the games whose Tablescore differs from their BGG rating, to type each score into BGG. It covers every game the main list shows, whatever its filters are.
 
 ### Watchlist
 

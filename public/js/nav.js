@@ -3,6 +3,8 @@
 
 /** Screens that were merged into Discover; route() sends them there. */
 export const MERGED = ["#/add", "#/predictions"];
+/** The Update BGG flow's last screen. */
+export const UPDATED = "#/updated";
 const TABS = ["#/watchlist", "#/discover", "#/summary", "#/settings"];
 /** Lists that keep their position while a game or prediction page is open over them. */
 const RESTORED = ["#/", "#/watchlist", "#/summary"];
@@ -14,12 +16,13 @@ export function screenKey(hash) {
   if (game) return game[0];
   const predict = h.match(/^#\/predict\/(?:bgg|game)\/\d+/);
   if (predict) return predict[0];
+  if (h === UPDATED) return UPDATED;
   if (MERGED.some((p) => h.startsWith(p))) return "#/discover";
   return TABS.find((t) => h.startsWith(t)) || "#/";
 }
 
-/** True for a game page or prediction page key. */
-export const isDetail = (key) => key.startsWith("#/g/") || key.startsWith("#/predict/");
+/** True for the key of a page that opens over a list: a game, a prediction, or the end of the Update BGG flow. */
+export const isDetail = (key) => key.startsWith("#/g/") || key.startsWith("#/predict/") || key === UPDATED;
 
 /**
  * Remembers the Games list, Watchlist and Summary positions while a game or prediction page is open.

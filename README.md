@@ -48,6 +48,10 @@ npm run import-xlsx -- "/path/to/Game Rating Rubric v2.xlsx"
 node --env-file=.env --disable-warning=ExperimentalWarning server/index.js
 ```
 
+## Filter the Games list
+
+The button next to the sort menu opens the filters: scored or still to score, status, player count (optionally only where BGG voters rate it best), your Tablescore, your BGG rating, BGG average, weight, play time, plays, year, type, avoid theme and won't score. A game has to match every filter you set, and any one of the statuses or player counts you pick. While a filter is on, games with no value for it are hidden. Active filters show as tags under the search box, and each device remembers its own.
+
 ## BoardGameGeek
 
 BGG's XML API needs a registered application token, sent as `Authorization: Bearer …`. Set it as `BGG_TOKEN` in `.env`. It's only used on the server and is never sent to the browser.
@@ -55,7 +59,7 @@ BGG's XML API needs a registered application token, sent as `Authorization: Bear
 - BGG's API terms require the "Powered by BGG" logo, linked to BoardGameGeek, on public-facing apps. It sits in the footer of every view (`public/img/`, light and dark variants). Keep it if you change the layout.
 - **Add → search** finds a game on BGG and adds it with its details.
 - **Settings → Sync from BGG** pulls your collection (status, plays, your BGG rating, images, player counts), then fetches weight and best player counts in batches of 20. Requests are spaced 5 s apart. A sync never changes your rubric scores, notes or flags, or a name you've edited.
-- BGG's API is read-only, so ratings can't be pushed back. When your score differs from your BGG rating, the game is tagged **BGG** and its page shows the number to enter. **Copy & open BGG** copies the score and opens the game on BGG. **I've rated it** records that rating locally so the tag clears without a sync, and the next sync replaces it with whatever BGG actually has. From the **Update BGG** filter, **I've rated it** moves on to the next game that needs rating.
+- BGG's API is read-only, so ratings can't be pushed back. When your score differs from your BGG rating, the game is tagged **BGG** and its page shows the number to enter. **Copy & open BGG** copies the score and opens the game on BGG. **I've rated it** records that rating locally so the tag clears without a sync, and the next sync replaces it with whatever BGG actually has. **Update BGG ratings** (in **More** on a phone, **Update BGG** in the desktop sidebar) walks you through every game that needs it, highest score first: **I've rated it** and **Skip** both move to the next one, whatever the list's filters are. It's grayed out when there's nothing to update.
 
 ## Claude predictions
 

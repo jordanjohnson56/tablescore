@@ -2,8 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CRITERIA, DEFAULT_SETTINGS } from "../public/js/rubric.js";
 import {
-  LIST_FILTERS, LIST_SORTS, bggDrift, bggUrl, bgoSearchUrl, claudeExport, listGames, matchesFilter, monthLabel,
-  nextInList, predictionToUse, rankings, rowNumber, sortWatchlist, summaryStats, targetCurrency, visibleGames, watchHints,
+  bggDrift, bggUpdates, bggUrl, bgoSearchUrl, claudeExport, monthLabel, predictionToUse, rankings, rowNumber, sortWatchlist, summaryStats, targetCurrency, visibleGames, watchHints,
 } from "../public/js/watchlist.js";
 
 const base = { type: "Base", scores: {}, plays: 0, status: "", avoidTheme: false, bggRating: null };
@@ -323,7 +322,7 @@ test("outside links point at the BGG page and a Board Game Oracle search", () =>
   );
 });
 
-// ---------- Games list: BGG drift, filters, sorts, next in list, row number ----------
+// ---------- BGG drift, the Update BGG flow, row number ----------
 
 const S91 = vec([9, 4, 9, 10, 9, 9, 8]); // 9.1
 const S76 = vec([7, 8, 7, 4, 7, 10, 6]); // 7.6
@@ -354,135 +353,20 @@ test("BGG drift follows the settings passed in", () => {
   assert.equal(bggDrift(g, { ...DEFAULT_SETTINGS, stretch: 1 }), 9);
 });
 
-// One collection for the filter tests. Every game has an id and a BGG ID unless noted.
-const LIST = [
-  game("Brass", { id: 1, bggId: 11, scores: S91, bggRating: 9.1, plays: 12, status: "Owned" }),
-  game("Pax Pamir", { id: 2, bggId: 12, scores: S76, bggRating: 7, plays: 2, status: "Owned", avoidTheme: true }),
-  game("Ark Nova", { id: 3, bggId: 13, bggRating: 8.2, plays: 3, status: "Wishlist" }),
-  game("Azul", { id: 4, bggId: 14, scores: PARTIAL, plays: 1, status: "Want" }),
-  game("Cascadia", { id: 5, bggId: 15, plays: 0, status: "Want to play" }),
-  game("Dune", { id: 6, bggId: 16, plays: 4, status: "Preordered", wontScore: true }),
-  game("Root", { id: 7, scores: S91, plays: 5 }),
-  game("Bookwyrm", { id: 8, bggId: 18, watchStage: "reviews", plays: 1, status: "Wishlist", predictedScore: 8 }),
-  game("Brass: Iron Clays", { id: 9, bggId: 19, type: "Expansion", plays: 2, avoidTheme: true }),
-];
-const namesFor = (filter, settings = DEFAULT_SETTINGS, extra = {}) =>
-  listGames(LIST, settings, { filter, sort: "name", ...extra }).map((g) => g.name);
-
-test("the list filters and sorts keep their keys, labels and order", () => {
-  assert.deepEqual(LIST_FILTERS.map((f) => [f.key, f.label]), [
-    ["all", "All"], ["todo", "To score"], ["scored", "Scored"], ["owned", "Owned"],
-    ["wishlist", "Wishlist"], ["update", "Update BGG"], ["avoid", "Avoid theme"],
-  ]);
-  assert.deepEqual(LIST_SORTS.map((s) => [s.key, s.label]), [["score", "Score"], ["name", "Name"], ["plays", "Plays"], ["recent", "Recent"]]);
-});
-
-test("To score keeps unscored and partly scored games with plays, and drops unplayed, Won't score and scored games", () => {
-  assert.deepEqual(namesFor("todo"), ["Ark Nova", "Azul", "Brass: Iron Clays"]);
-});
-
-test("Scored, Owned, Update BGG and Avoid theme each keep the right games", () => {
-  assert.deepEqual(namesFor("scored"), ["Brass", "Pax Pamir", "Root"]);
-  assert.deepEqual(namesFor("owned"), ["Brass", "Pax Pamir"]);
-  assert.deepEqual(namesFor("update"), ["Pax Pamir"]);
-  assert.deepEqual(namesFor("avoid"), ["Brass: Iron Clays", "Pax Pamir"]);
-});
-
-test("Wishlist keeps Wishlist, Want and Want to play, and not Preordered", () => {
-  assert.deepEqual(namesFor("wishlist"), ["Ark Nova", "Azul", "Cascadia"]);
-});
-
-test("All and an unknown filter key show every game the main list shows", () => {
-  const all = ["Ark Nova", "Azul", "Brass", "Brass: Iron Clays", "Cascadia", "Dune", "Pax Pamir", "Root"];
-  assert.deepEqual(namesFor("all"), all);
-  assert.deepEqual(namesFor("nonsense"), all);
-  assert.equal(matchesFilter(LIST[0], "nonsense", DEFAULT_SETTINGS), true);
-  assert.deepEqual(listGames(LIST, DEFAULT_SETTINGS).map((g) => g.id).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 9]);
-});
-
-test("every filter leaves out what the main list hides", () => {
-  const watching = { ...DEFAULT_SETTINGS, includeWatching: true };
-  const noExp = { ...DEFAULT_SETTINGS, hideExpansions: true };
-  for (const { key } of LIST_FILTERS) {
-    assert.ok(!namesFor(key).includes("Bookwyrm"), key);
-    assert.ok(!namesFor(key, noExp).includes("Brass: Iron Clays"), key);
-  }
-  assert.deepEqual(namesFor("wishlist", watching), ["Ark Nova", "Azul", "Bookwyrm", "Cascadia"]);
-  assert.deepEqual(namesFor("todo", watching), ["Ark Nova", "Azul", "Bookwyrm", "Brass: Iron Clays"]);
-  assert.deepEqual(namesFor("avoid", noExp), ["Pax Pamir"]);
-});
-
-test("search is case-insensitive, ignores surrounding spaces, and combines with the filter", () => {
-  assert.deepEqual(namesFor("all", DEFAULT_SETTINGS, { q: "  BRASS " }), ["Brass", "Brass: Iron Clays"]);
-  assert.deepEqual(namesFor("scored", DEFAULT_SETTINGS, { q: "brass" }), ["Brass"]);
-  assert.deepEqual(namesFor("all", DEFAULT_SETTINGS, { q: "   " }).length, 8);
-});
-
-test("the Score sort puts Tablescore first, then unscored games by BGG rating, then games with neither", () => {
+test("the Update BGG flow goes by Tablescore then name, and leaves out matching and hidden games", () => {
   const games = [
-    game("Neither", { id: 1 }),
-    game("Rated 6", { id: 2, bggRating: 6 }),
-    game("Scored 7.6", { id: 3, scores: S76 }),
-    game("Rated 8", { id: 4, bggRating: 8 }),
-    game("Scored 9.1", { id: 5, scores: S91, bggRating: 5 }),
+    game("Low", { id: 1, bggId: 1, scores: S76 }),
+    game("Up to date", { id: 2, bggId: 2, scores: S91, bggRating: 9.1 }),
+    game("High B", { id: 3, bggId: 3, scores: S91, bggRating: 5 }),
+    game("High A", { id: 4, bggId: 4, scores: S91 }),
+    game("Unscored", { id: 5, bggId: 5, bggRating: 7 }),
+    game("Expansion", { id: 6, bggId: 6, scores: S99, type: "Expansion" }),
+    game("Watched", { id: 7, bggId: 7, scores: S99, watchStage: "reviews" }),
   ];
-  const names = (sort) => listGames(games, DEFAULT_SETTINGS, { sort }).map((g) => g.name);
-  assert.deepEqual(names("score"), ["Scored 9.1", "Scored 7.6", "Rated 8", "Rated 6", "Neither"]);
-  assert.deepEqual(names("nonsense"), names("score"));
-});
-
-test("a watched game with only a Predicted score sorts as unscored, not by its prediction", () => {
-  const games = [
-    game("Predicted", { id: 1, watchStage: "reviews", predictedScore: 9.9 }),
-    game("Scored", { id: 2, scores: S76 }),
-    game("Rated", { id: 3, bggRating: 7 }),
-  ];
-  const settings = { ...DEFAULT_SETTINGS, includeWatching: true };
-  assert.deepEqual(listGames(games, settings, { sort: "score" }).map((g) => g.name), ["Scored", "Rated", "Predicted"]);
-});
-
-test("the Name, Plays and Recent sorts each order the list", () => {
-  const games = [
-    game("Cascadia", { id: 1, plays: 3, updatedAt: "2026-01-02T00:00:00Z" }),
-    game("Azul", { id: 2, plays: 9 }),
-    game("Brass", { id: 3, plays: 1, updatedAt: "2026-03-01T00:00:00Z" }),
-  ];
-  const names = (sort) => listGames(games, DEFAULT_SETTINGS, { sort }).map((g) => g.name);
-  assert.deepEqual(names("name"), ["Azul", "Brass", "Cascadia"]);
-  assert.deepEqual(names("plays"), ["Azul", "Cascadia", "Brass"]);
-  assert.deepEqual(names("recent"), ["Brass", "Cascadia", "Azul"]);
-});
-
-test("listGames returns a new array and leaves the input order alone", () => {
-  const games = [game("Brass", { id: 1 }), game("Azul", { id: 2 })];
-  const out = listGames(games, DEFAULT_SETTINGS, { sort: "name" });
-  assert.notEqual(out, games);
-  assert.deepEqual(out.map((g) => g.name), ["Azul", "Brass"]);
-  assert.deepEqual(games.map((g) => g.name), ["Brass", "Azul"]);
-});
-
-const ids = (...xs) => xs.map((id) => ({ id }));
-const even = (g) => g.id % 2 === 0;
-
-test("next in list is the next match after the game, skipping non-matches and wrapping to the top", () => {
-  const list = ids(1, 2, 3, 4, 5, 6);
-  assert.equal(nextInList(list, list[1], even).id, 4);
-  assert.equal(nextInList(list, list[2], even).id, 4);
-  assert.equal(nextInList(list, list[5], even).id, 2);
-  assert.equal(nextInList(list, list[4], even).id, 6);
-});
-
-test("next in list is null when the game is the only match, and never the game itself", () => {
-  const list = ids(1, 2, 3);
-  assert.equal(nextInList(list, list[1], even), null);
-  assert.equal(nextInList(list, list[0], () => false), null);
-  assert.equal(nextInList(ids(7), { id: 7 }, () => true), null);
-});
-
-test("next in list searches from the top when the game is not in the list", () => {
-  const list = ids(1, 2, 3, 4);
-  assert.equal(nextInList(list, { id: 99 }, even).id, 2);
-  assert.equal(nextInList(list, { id: 99 }, () => true).id, 1);
+  const names = (settings) => bggUpdates(games, settings).map((g) => g.name);
+  assert.deepEqual(names({ ...DEFAULT_SETTINGS, hideExpansions: true }), ["High A", "High B", "Low"]);
+  assert.deepEqual(names({ ...DEFAULT_SETTINGS, includeWatching: true }), ["Expansion", "Watched", "High A", "High B", "Low"]);
+  assert.equal(games[0].name, "Low");
 });
 
 test("the row number is the Tablescore when there is one, even for a watched game", () => {
