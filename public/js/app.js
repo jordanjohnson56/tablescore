@@ -5,18 +5,22 @@ import {
 import {
   STAGES, STAGE_LABELS, PLATFORMS, DEFAULT_CURRENCY, targetCurrency, claudeExport, isDecided, isWatching, isHiddenType,
   summaryStats, visibleGames, sortWatchlist, watchHints, predictionToUse, monthLabel, rankings, bggUrl, bgoSearchUrl, STATUSES,
-  bggDrift as driftWith, LIST_FILTERS, LIST_SORTS, listGames, nextInList, rowNumber,
+  bggDrift as driftWith, bggUpdates, rowNumber,
 } from "./watchlist.js";
+import {
+  LIST_SORTS, CHOICE_FILTERS, RANGE_FILTERS, PLAYER_COUNTS, playerCountLabel, statusLabel, noFilters, cleanFilters, activeFilters,
+  clearFilter, listGames,
+} from "./list.js";
 import { api } from "./api.js";
 import { latestOnly, SUPERSEDED } from "./latest.js";
 import { sharedPoll } from "./poll.js";
 import { applySaved, createSaveQueue, mergeGames } from "./saves.js";
 import { canRefresh, isStale, repaintsAfterRefresh, syncStep, syncToast } from "./refresh.js";
-import { MERGED, createScrollMemory, goesBack } from "./nav.js";
+import { MERGED, UPDATED, createScrollMemory, goesBack, screenKey } from "./nav.js";
 
 const view = document.getElementById("view");
 let state = { settings: null, games: [], bgg: { configured: false }, claude: { configured: false } };
-const DEFAULT_PREFS = { filter: "all", sort: "score", q: "", predSort: "recent", discoverQ: "" };
+const DEFAULT_PREFS = { filters: null, sort: "score", q: "", predSort: "recent", discoverQ: "" };
 const prefs = loadPrefs();
 
 // ---------- helpers ----------
@@ -29,11 +33,14 @@ const shownGames = () => visibleGames(state.games, state.settings);
 const ranked = () => rankings(state.games, state.settings);
 
 function loadPrefs() {
+  let saved = {};
   try {
-    return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("tablescore.prefs") || "{}") };
+    saved = JSON.parse(localStorage.getItem("tablescore.prefs") || "{}");
   } catch {
-    return { ...DEFAULT_PREFS };
+    /* unreadable: start from the defaults */
   }
+  const { filter, ...rest } = saved || {}; // `filter` was the old chip row's choice
+  return { ...DEFAULT_PREFS, ...rest, filters: cleanFilters(rest.filters) };
 }
 function savePrefs() {
   try {
@@ -66,9 +73,6 @@ function metaDetails(g) {
 
 /** Score to type into BGG, if it differs from what BGG currently has. */
 const bggDrift = (g) => driftWith(g, state.settings);
-
-/** The game after g in the current list order that still needs a BGG rating. */
-const nextDrift = (g) => nextInList(filtered(), g, (x) => bggDrift(x) != null);
 
 // ---------- save queue: debounced PATCH per game, kept and retried until it lands ----------
 
@@ -133,6 +137,9 @@ function route() {
   // Screens that were merged into Discover; old links and bookmarks land there.
   if (MERGED.some((h) => hash.startsWith(h))) return void location.replace("#/discover");
   closeMore();
+  // A repaint of the list (a background refresh) leaves the panel open over it.
+  if (screenKey(hash) !== "#/") filterSheet.close();
+  paintUpdateButtons();
   // A prediction page sits under Discover, wherever it was opened from.
   const tab = hash.startsWith("#/predict/") ? "discover" : Object.keys(TABS).find((t) => hash.startsWith(`#/${t}`)) || "games";
   // On a phone, Summary and Settings are reached through More, so More lights up for them.
@@ -142,7 +149,8 @@ function route() {
     else a.removeAttribute("aria-current");
   });
   const m = hash.match(/^#\/g\/(\d+)/);
-  if (m) return renderScorer(Number(m[1]));
+  if (m) return renderScorer(Number(m[1]), hash.endsWith(UPDATING));
+  if (hash === UPDATED) return renderUpdated();
   const p = hash.match(/^#\/predict\/(bgg|game)\/(\d+)(?:\?name=(.*))?/);
   if (p) return renderPrediction(p[1], Number(p[2]), p[3] ? decodeURIComponent(p[3]) : "");
   return TABS[tab]();
@@ -217,10 +225,12 @@ view.addEventListener("click", (e) => {
 
 // ---------- list ----------
 
+const FILTER_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>`;
+const CLOSE_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
 const filtered = () => listGames(state.games, state.settings, prefs);
+const gameCount = (n) => `${n} ${n === 1 ? "game" : "games"}`;
 
 function renderList() {
-  if (!LIST_FILTERS.some((f) => f.key === prefs.filter)) prefs.filter = "all";
   view.innerHTML = `
     <div class="toolbar">
       <div class="toolbar-row">
@@ -228,40 +238,68 @@ function renderList() {
         <select id="sort" aria-label="Sort">
           ${LIST_SORTS.map(({ key, label }) => `<option value="${key}" ${prefs.sort === key ? "selected" : ""}>${label}</option>`).join("")}
         </select>
+        <button class="btn filter-btn" id="filter-open" type="button" aria-haspopup="dialog" aria-controls="filters" aria-expanded="${filterSheet.isOpen()}">
+          ${FILTER_ICON}<span class="word">Filters</span><span class="filter-count" id="filter-count"></span>
+        </button>
       </div>
-      <div class="chips" role="group" aria-label="Filter">
-        ${LIST_FILTERS.map(({ key, label }) => `<button class="chip" data-f="${key}" aria-pressed="${prefs.filter === key}">${label}</button>`).join("")}
-      </div>
+      <div class="chips" id="filter-tags" role="group" aria-label="Active filters"></div>
       <p class="list-count muted" id="count" aria-live="polite"></p>
     </div>
     <ul class="list" id="games"></ul>`;
-  const fill = () => {
-    const list = filtered();
-    const ranks = ranked();
-    document.getElementById("count").textContent = `${list.length} ${list.length === 1 ? "game" : "games"}`;
-    document.getElementById("games").innerHTML = list.length
-      ? list.map((g) => rowHtml(g, ranks)).join("")
-      : `<li class="empty">${shownGames().length ? "No games match." : state.games.length ? "Every game is hidden: Settings can hide watched games and expansions from this list." : 'No games yet. Import your spreadsheet or use <a href="#/discover">Discover</a>.'}</li>`;
-  };
-  fill();
+  fillList();
   view.querySelector("#q").addEventListener("input", (e) => {
     prefs.q = e.target.value;
     savePrefs();
-    fill();
+    fillList();
   });
   view.querySelector("#sort").addEventListener("change", (e) => {
     prefs.sort = e.target.value;
     savePrefs();
-    fill();
+    fillList();
   });
-  view.querySelectorAll(".chip").forEach((b) =>
-    b.addEventListener("click", () => {
-      prefs.filter = b.dataset.f;
-      savePrefs();
-      view.querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", c === b));
-      fill();
-    }),
-  );
+  view.querySelector("#filter-open").addEventListener("click", () => filterSheet.open());
+  view.querySelector("#filter-tags").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    setFilters(b.dataset.clear ? clearFilter(prefs.filters, b.dataset.clear) : noFilters());
+    view.querySelector("#filter-open").focus(); // the tapped tag is gone
+  });
+  view.querySelector("#games").addEventListener("click", (e) => {
+    if (!e.target.closest("[data-act=clear-filters]")) return;
+    setFilters(noFilters());
+    view.querySelector("#filter-open").focus();
+  });
+}
+
+/** Everything on the Games screen that follows from the search, sort and filters. */
+function fillList() {
+  const list = filtered();
+  const ranks = ranked();
+  const active = activeFilters(prefs.filters, state.settings);
+  view.querySelector("#filter-open").setAttribute("aria-label", active.length ? `Filters, ${active.length} active` : "Filters");
+  const count = view.querySelector("#filter-count");
+  count.textContent = active.length;
+  count.hidden = !active.length;
+  const tags = view.querySelector("#filter-tags");
+  tags.hidden = !active.length;
+  tags.innerHTML = active
+    .map((t) => `<button class="chip tag-chip" type="button" data-clear="${t.key}" aria-label="Remove filter: ${esc(t.label)}">${esc(t.label)}${CLOSE_ICON}</button>`)
+    .join("") + `<button class="chip clear-chip" type="button">Clear all</button>`;
+  view.querySelector("#count").textContent = gameCount(list.length);
+  view.querySelector("#games").innerHTML = list.length
+    ? list.map((g) => rowHtml(g, ranks)).join("")
+    : `<li class="empty">${shownGames().length
+        ? `No games match.${active.length ? ` <div class="btn-row centered"><button class="btn" type="button" data-act="clear-filters">Clear all filters</button></div>` : ""}`
+        : state.games.length ? "Every game is hidden: Settings can hide watched games and expansions from this list." : 'No games yet. Import your spreadsheet or use <a href="#/discover">Discover</a>.'}</li>`;
+  const done = document.getElementById("filter-done");
+  done.textContent = list.length ? `Show ${gameCount(list.length)}` : "No games match";
+  document.getElementById("filter-clear").disabled = !active.length;
+}
+
+function setFilters(filters) {
+  prefs.filters = filters;
+  savePrefs();
+  fillList();
 }
 
 /** Status and tags stay fixed; only the details after them truncate. */
@@ -317,9 +355,60 @@ function rowHtml(g, ranks) {
     <div class="score-badge">${badge}</div></a></li>`;
 }
 
+// ---------- Update BGG flow ----------
+// Started from More or the sidebar: it walks the games whose BGG rating needs updating, whatever the
+// list's filters say. Its game pages carry UPDATING on the hash, so Back and a reload stay in the flow.
+
+const UPDATING = "?update";
+let skipped = new Set(); // game ids skipped since the flow was started
+
+/** The games the flow still has to show: everything that needs updating, less the skipped ones. */
+const toUpdate = () => bggUpdates(state.games, state.settings).filter((g) => !skipped.has(g.id));
+
+/** Open the first game still to do, other than the one just handled, or the All done screen. */
+function nextUpdate(fromId = null) {
+  const next = toUpdate().find((g) => g.id !== fromId);
+  const hash = next ? `#/g/${next.id}${UPDATING}` : UPDATED;
+  if (location.hash === hash) show(0); // no hashchange fires for the page already open
+  else location.hash = hash;
+}
+
+function startUpdates() {
+  skipped = new Set();
+  nextUpdate();
+}
+
+/** More's row and the sidebar's item: how many games need updating, disabled at none. */
+function paintUpdateButtons() {
+  const n = state.settings ? bggUpdates(state.games, state.settings).length : 0;
+  document.querySelectorAll(".update-bgg").forEach((b) => (b.disabled = !n));
+  document.getElementById("more-update-note").textContent = n ? `${gameCount(n)} to update` : "All up to date";
+  const count = document.getElementById("side-update-count");
+  count.textContent = n;
+  count.hidden = !n;
+}
+
+function renderUpdated() {
+  const left = bggUpdates(state.games, state.settings);
+  const allSkipped = left.every((g) => skipped.has(g.id));
+  view.innerHTML = `
+    <div class="all-done">
+      <h1 tabindex="-1">${allSkipped ? `All done${left.length ? `, ${left.length} skipped` : ""}` : `${gameCount(left.length)} to update`}</h1>
+      <p class="muted">${!left.length ? "Every BGG rating matches your Tablescore."
+        : allSkipped ? "Skipped games come up again next time you update BGG." : "These still have a different rating on BGG."}</p>
+      <div class="btn-row centered">
+        ${allSkipped ? "" : `<button class="btn" type="button" id="update-rest">Update them</button>`}
+        <a class="btn primary" href="#/">Back to games</a>
+      </div>
+    </div>`;
+  view.querySelector("#update-rest")?.addEventListener("click", startUpdates);
+  view.querySelector("h1").focus({ preventScroll: true });
+}
+
 // ---------- scorer ----------
 
-function renderScorer(id) {
+/** A game's page. `updating` is true inside the Update BGG flow, where rating or skipping moves on. */
+function renderScorer(id, updating = false) {
   const g = byId(id);
   if (!g) {
     view.innerHTML = `<p class="empty">That game isn't in your list. <a href="#/">Back to games</a></p>`;
@@ -333,7 +422,7 @@ function renderScorer(id) {
     : "";
   view.innerHTML = `
     <header class="score-head">
-      ${watching
+      ${watching && !updating
         ? `<a class="back" href="#/watchlist" aria-label="Back to the Watchlist">‹</a>`
         : `<a class="back" href="#/" aria-label="Back to games">‹</a>`}
       <div class="title">
@@ -413,20 +502,35 @@ function renderScorer(id) {
     const raw = rawAverage(g.scores, state.settings);
     view.querySelector("#raw").textContent = raw == null ? "—" : raw.toFixed(2);
     const d = bggDrift(g);
+    const left = updating ? toUpdate().length : 0;
+    const skip = updating ? `<button class="btn" type="button" data-act="skip">${d != null ? "Skip" : left ? "Next game" : "Finish"}</button>` : "";
     view.querySelector("#drift").innerHTML = d != null
       ? `<div class="notice drift">
+          ${updating ? `<p class="left">Updating BGG · ${left} left</p>` : ""}
           <p>Rate it <b>${formatNumber(d)}</b> on BGG${g.bggRating != null ? ` (it has ${formatNumber(g.bggRating)})` : ""}.</p>
           <div class="btn-row">
             <a class="btn primary" data-act="open" href="${esc(bggUrl(g.bggId))}" target="_blank" rel="noopener">Copy ${formatNumber(d)} &amp; open BGG</a>
             <button class="btn" type="button" data-act="done">I've rated it</button>
+            ${skip}
           </div>
         </div>`
-      : "";
+      : updating
+        ? `<div class="notice drift">
+            <p class="left">Updating BGG · ${left} left</p>
+            <p>Nothing to update on BGG for this game.</p>
+            <div class="btn-row">${skip}</div>
+          </div>`
+        : "";
+    paintUpdateButtons();
   };
 
   // The notice repaints on every score change, so its buttons are handled here.
   view.querySelector("#drift").addEventListener("click", async (e) => {
     const act = e.target.closest("[data-act]")?.dataset.act;
+    if (act === "skip") {
+      if (bggDrift(g) != null) skipped.add(g.id);
+      return nextUpdate(g.id);
+    }
     const d = bggDrift(g);
     if (!act || d == null) return;
     const rating = Number(formatNumber(d));
@@ -434,21 +538,15 @@ function renderScorer(id) {
       copyText(String(rating)).then(() => toast(`Copied ${rating}`));
       return; // the link itself opens BGG
     }
+    const page = location.hash;
     try {
-      const next = prefs.filter === "update" ? nextDrift(g) : null;
       const saved = await api.post(`/api/games/${g.id}/bgg-rated`, { rating });
       g.bggRating = saved.bggRating;
-      if (prefs.filter !== "update") {
-        paintHead();
-        toast("Marked as rated on BGG");
-      } else if (next) {
-        const left = shownGames().filter((x) => bggDrift(x) != null).length;
-        location.hash = `#/g/${next.id}`;
-        toast(`${left} left to rate on BGG`);
-      } else {
-        location.hash = "#/";
-        toast("All BGG ratings are up to date");
-      }
+      paintUpdateButtons();
+      if (location.hash !== page) return; // left while it saved
+      if (updating) return nextUpdate(g.id);
+      paintHead();
+      toast("Marked as rated on BGG");
     } catch (err) {
       toast(`Couldn't save: ${err.message}`, 5000);
     }
@@ -1157,6 +1255,7 @@ function renderSettings() {
         weights: Object.fromEntries(CRITERIA.map((c) => [c.key, Number(form[c.key].value)])),
         stretch: Number(form.stretch.value),
       });
+      paintUpdateButtons();
       toast("Weights saved");
     } catch (err) {
       toast(err.message, 5000);
@@ -1168,6 +1267,7 @@ function renderSettings() {
   view.querySelector("#hideexp").addEventListener("change", async (e) => {
     try {
       state.settings = await api.put("/api/settings", { hideExpansions: e.target.checked });
+      paintUpdateButtons();
       toast(state.settings.hideExpansions ? "Expansions hidden" : "Expansions shown");
     } catch (err) {
       e.target.checked = !e.target.checked;
@@ -1178,6 +1278,7 @@ function renderSettings() {
   view.querySelector("#incwatch").addEventListener("change", async (e) => {
     try {
       state.settings = await api.put("/api/settings", { includeWatching: e.target.checked });
+      paintUpdateButtons();
       toast(state.settings.includeWatching ? "Watched games shown" : "Watched games hidden");
     } catch (err) {
       e.target.checked = !e.target.checked;
@@ -1633,96 +1734,223 @@ async function bindClaudeSettings() {
   }
 }
 
+// ---------- sheets: More and the Games list's filters ----------
+
+const SHEET_MS = 220; // matches the .sheet-wrap transitions in app.css
+let openSheet = null; // the one that is open, if any
+
+/**
+ * A sheet that slides up from the bottom: `wrap` holds a .scrim and a .sheet. It closes on the
+ * scrim, Escape, or a downward drag that starts in `handle`. `button()` is the control that opens
+ * it, which gets focus back; `onOpen` runs before the slide, `focus` is what gets focus.
+ */
+function createSheet({ wrap, handle, button, onOpen, focus }) {
+  const sheet = wrap.querySelector(".sheet");
+  const scrim = wrap.querySelector(".scrim");
+  let hideTimer;
+  const self = { isOpen: () => openSheet === self, open, close, dismiss };
+
+  function open() {
+    if (openSheet) openSheet.close();
+    onOpen();
+    clearTimeout(hideTimer);
+    openSheet = self;
+    wrap.hidden = false;
+    void sheet.offsetHeight; // start the slide from the closed position
+    wrap.classList.add("open");
+    button()?.setAttribute("aria-expanded", "true");
+    focus().focus({ preventScroll: true });
+  }
+  function close() {
+    if (openSheet !== self) return;
+    openSheet = null;
+    // Clearing a drag offset lets the slide carry on from where the finger let go.
+    sheet.style.transform = scrim.style.opacity = "";
+    wrap.classList.remove("open");
+    button()?.setAttribute("aria-expanded", "false");
+    hideTimer = setTimeout(() => (wrap.hidden = true), SHEET_MS);
+  }
+  /** Close and give focus back to the button. */
+  function dismiss() {
+    close();
+    button()?.focus({ preventScroll: true });
+  }
+  scrim.addEventListener("click", dismiss);
+
+  // Keep Tab inside while it is open.
+  wrap.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const stops = [...sheet.querySelectorAll("a[href], button, input")].filter((el) => !el.disabled && el.getClientRects().length);
+    const [first, last] = [stops[0], stops.at(-1)];
+    const at = document.activeElement;
+    // A radio group is one stop, so its checked option counts as the first.
+    const atFirst = at === first || at === sheet || (at.type === "radio" && at.name === first.name);
+    if (e.shiftKey ? atFirst : at === last) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  });
+
+  // Drag the sheet down to close it. A short drag or a slow one snaps back.
+  // It starts in the handle, but a quick one leaves that before it is captured, so the sheet follows it.
+  let drag = null;
+  handle.addEventListener("pointerdown", (e) => {
+    if (openSheet !== self || (e.pointerType === "mouse" && e.button !== 0)) return;
+    drag = { id: e.pointerId, y0: e.clientY, dy: 0, t: e.timeStamp, v: 0, moved: false };
+  });
+  sheet.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dy = Math.max(0, e.clientY - drag.y0);
+    if (!drag.moved) {
+      if (dy < 6) return;
+      drag.moved = true;
+      sheet.setPointerCapture(e.pointerId);
+      wrap.classList.add("dragging");
+    }
+    const dt = e.timeStamp - drag.t;
+    if (dt > 0) drag.v = (dy - drag.dy) / dt;
+    drag.dy = dy;
+    drag.t = e.timeStamp;
+    sheet.style.transform = `translateY(${dy}px)`;
+    scrim.style.opacity = String(Math.max(0, 1 - dy / sheet.offsetHeight));
+  });
+  function endDrag(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const { moved, dy, v } = drag;
+    drag = null;
+    if (!moved) return;
+    wrap.classList.remove("dragging");
+    // The release was a drag, not a tap: keep it from activating the row under the finger.
+    sheet.addEventListener("click", swallowClick, { capture: true, once: true });
+    setTimeout(() => sheet.removeEventListener("click", swallowClick, true), 0);
+    if (e.type === "pointerup" && (dy > sheet.offsetHeight * 0.3 || v > 0.5)) dismiss();
+    else sheet.style.transform = scrim.style.opacity = "";
+  }
+  function swallowClick(e) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  // A mouse drag on a link would start the browser's own drag and drop instead.
+  sheet.addEventListener("dragstart", (e) => e.preventDefault());
+  sheet.addEventListener("pointerup", endDrag);
+  sheet.addEventListener("pointercancel", endDrag);
+  return self;
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") openSheet?.dismiss();
+});
+
+// ---------- filter panel: a sheet on a phone, a dropdown under its button on desktop ----------
+
+const filterWrap = document.getElementById("filters");
+const filterForm = document.getElementById("filter-form");
+const filterSheet = createSheet({
+  wrap: filterWrap,
+  handle: filterWrap.querySelector(".filter-head"),
+  button: () => document.getElementById("filter-open"),
+  onOpen: () => {
+    paintFilterForm();
+    filterForm.querySelector(".filter-body").scrollTop = 0;
+    placeFilters();
+  },
+  focus: () => filterWrap.querySelector(".sheet"),
+});
+
+/** One pill per option: radios for a single choice, checkboxes for several. */
+const pills = (type, name, options) => `<div class="pills">${options
+  .map(({ value, label, on }) => `<label class="chip"><input type="${type}" name="${name}" value="${esc(value)}" ${on ? "checked" : ""}>${esc(label)}</label>`)
+  .join("")}</div>`;
+const fieldset = (label, body) => `<fieldset><legend>${esc(label)}</legend>${body}</fieldset>`;
+
+/** Draw the panel's controls from the current filters. */
+function paintFilterForm() {
+  const f = prefs.filters;
+  const choice = (key) => {
+    const { label, options } = CHOICE_FILTERS.find((c) => c.key === key);
+    return fieldset(label, pills("radio", key, options.map((o) => ({ value: o.key, label: o.label, on: f[key] === o.key }))));
+  };
+  const ends = ({ key, label }) => ["from", "to"].map((end) =>
+    `<input type="number" step="any" inputmode="decimal" name="${key}.${end}" value="${f.ranges[key][end] ?? ""}" placeholder="${end}" aria-label="${esc(label)}, ${end}">`);
+  filterForm.querySelector(".filter-body").innerHTML = [
+    choice("scoring"),
+    fieldset("Status", pills("checkbox", "status", STATUSES.map((s) => ({ value: s, label: statusLabel(s), on: f.status.includes(s) })))),
+    fieldset("Players", `${pills("checkbox", "players", PLAYER_COUNTS.map((n) => ({ value: n, label: playerCountLabel(n), on: f.players.includes(n) })))}
+      <label class="toggle"><input type="checkbox" name="bestOnly" ${f.bestOnly ? "checked" : ""} ${f.players.length ? "" : "disabled"}> Only where it's best</label>`),
+    `<div class="ranges">${RANGE_FILTERS.map((r) => {
+      const [from, to] = ends(r);
+      return `<div class="range" role="group" aria-label="${esc(r.label)}"><span>${esc(r.label)}${r.unit ? ` <small>(${r.unit.trim()})</small>` : ""}</span>${from}<i aria-hidden="true">–</i>${to}</div>`;
+    }).join("")}</div>`,
+    isHiddenType("Expansion", state.settings) ? "" : choice("type"),
+    choice("avoidTheme"),
+    choice("wontScore"),
+  ].join("");
+}
+
+/** The filters as the panel's controls have them. */
+function readFilterForm() {
+  const data = new FormData(filterForm);
+  const num = (name) => (data.get(name) ? Number(data.get(name)) : null);
+  return cleanFilters({
+    ...Object.fromEntries(CHOICE_FILTERS.map(({ key }) => [key, data.get(key) ?? prefs.filters[key]])), // Type may not be shown
+    status: data.getAll("status"),
+    players: data.getAll("players").map(Number),
+    bestOnly: data.has("bestOnly"),
+    ranges: Object.fromEntries(RANGE_FILTERS.map(({ key }) => [key, { from: num(`${key}.from`), to: num(`${key}.to`) }])),
+  });
+}
+
+/** Desktop: hang the panel under its button. The phone layout ignores these. */
+function placeFilters() {
+  const btn = document.getElementById("filter-open")?.getBoundingClientRect();
+  if (!btn) return;
+  filterWrap.style.setProperty("--panel-top", `${btn.bottom + 8}px`);
+  filterWrap.style.setProperty("--panel-right", `${document.documentElement.clientWidth - btn.right}px`);
+}
+
+filterForm.addEventListener("input", () => {
+  setFilters(readFilterForm());
+  const best = filterForm.elements.bestOnly;
+  best.disabled = !prefs.filters.players.length;
+  best.checked = prefs.filters.bestOnly;
+  placeFilters(); // a shorter list can lose the scrollbar
+});
+filterForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  filterSheet.dismiss();
+});
+document.getElementById("filter-clear").addEventListener("click", () => {
+  setFilters(noFilters());
+  paintFilterForm();
+  filterWrap.querySelector(".sheet").focus({ preventScroll: true }); // Clear all is now disabled
+});
+window.addEventListener("resize", () => {
+  if (filterSheet.isOpen()) placeFilters();
+});
+
 // ---------- more sheet ----------
 
-const moreSheet = document.getElementById("more");
+const moreWrap = document.getElementById("more");
 const moreBtn = document.querySelector(".tabs .more");
-const sheet = moreSheet.querySelector(".sheet");
-const scrim = moreSheet.querySelector(".scrim");
-const SHEET_MS = 220; // matches the .sheet-wrap transitions in app.css
-let moreOpen = false;
-let hideTimer;
-
-function openMore() {
-  const sync = document.getElementById("more-sync");
-  sync.hidden = !state.bgg.configured || !state.bgg.username;
-  clearTimeout(hideTimer);
-  moreOpen = true;
-  moreSheet.hidden = false;
-  void sheet.offsetHeight; // start the slide from the closed position
-  moreSheet.classList.add("open");
-  moreBtn.setAttribute("aria-expanded", "true");
-  moreSheet.querySelector(".sheet-row").focus({ preventScroll: true });
-}
-function closeMore() {
-  if (!moreOpen) return;
-  moreOpen = false;
-  // Clearing a drag offset lets the slide carry on from where the finger let go.
-  sheet.style.transform = scrim.style.opacity = "";
-  moreSheet.classList.remove("open");
-  moreBtn.setAttribute("aria-expanded", "false");
-  hideTimer = setTimeout(() => (moreSheet.hidden = true), SHEET_MS);
-}
-moreBtn.addEventListener("click", () => (moreOpen ? closeMore() : openMore()));
-scrim.addEventListener("click", () => {
-  closeMore();
-  moreBtn.focus();
+const moreSheet = createSheet({
+  wrap: moreWrap,
+  handle: moreWrap.querySelector(".sheet"),
+  button: () => moreBtn,
+  onOpen: () => {
+    document.getElementById("more-sync").hidden = !state.bgg.configured || !state.bgg.username;
+    paintUpdateButtons();
+  },
+  focus: () => moreWrap.querySelector(".sheet-row"),
 });
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && moreOpen) {
-    closeMore();
-    moreBtn.focus();
-  }
-});
-
-// Drag the sheet down to close it. A short drag or a slow one snaps back.
-let drag = null;
-sheet.addEventListener("pointerdown", (e) => {
-  if (!moreOpen || (e.pointerType === "mouse" && e.button !== 0)) return;
-  drag = { id: e.pointerId, y0: e.clientY, dy: 0, t: e.timeStamp, v: 0, moved: false };
-});
-sheet.addEventListener("pointermove", (e) => {
-  if (!drag || e.pointerId !== drag.id) return;
-  const dy = Math.max(0, e.clientY - drag.y0);
-  if (!drag.moved) {
-    if (dy < 6) return;
-    drag.moved = true;
-    sheet.setPointerCapture(e.pointerId);
-    moreSheet.classList.add("dragging");
-  }
-  const dt = e.timeStamp - drag.t;
-  if (dt > 0) drag.v = (dy - drag.dy) / dt;
-  drag.dy = dy;
-  drag.t = e.timeStamp;
-  sheet.style.transform = `translateY(${dy}px)`;
-  scrim.style.opacity = String(Math.max(0, 1 - dy / sheet.offsetHeight));
-});
-function endDrag(e) {
-  if (!drag || e.pointerId !== drag.id) return;
-  const { moved, dy, v } = drag;
-  drag = null;
-  if (!moved) return;
-  moreSheet.classList.remove("dragging");
-  // The release was a drag, not a tap: keep it from activating the row under the finger.
-  sheet.addEventListener("click", swallowClick, { capture: true, once: true });
-  setTimeout(() => sheet.removeEventListener("click", swallowClick, true), 0);
-  if (e.type === "pointerup" && (dy > sheet.offsetHeight * 0.3 || v > 0.5)) {
-    closeMore();
-    moreBtn.focus({ preventScroll: true });
-  } else {
-    sheet.style.transform = scrim.style.opacity = "";
-  }
-}
-function swallowClick(e) {
-  e.preventDefault();
-  e.stopPropagation();
-}
-// A mouse drag on a link would start the browser's own drag and drop instead.
-sheet.addEventListener("dragstart", (e) => e.preventDefault());
-sheet.addEventListener("pointerup", endDrag);
-sheet.addEventListener("pointercancel", endDrag);
+const closeMore = () => moreSheet.close();
+moreBtn.addEventListener("click", () => (moreSheet.isOpen() ? closeMore() : moreSheet.open()));
 // Tapping the row for the screen you're already on doesn't fire hashchange.
-moreSheet.querySelectorAll("a.sheet-row").forEach((a) => a.addEventListener("click", closeMore));
+moreWrap.querySelectorAll("a.sheet-row").forEach((a) => a.addEventListener("click", closeMore));
+document.querySelectorAll(".update-bgg").forEach((b) =>
+  b.addEventListener("click", () => {
+    closeMore();
+    startUpdates();
+  }),
+);
 document.getElementById("more-copy").addEventListener("click", () => {
   closeMore();
   copyForClaude();

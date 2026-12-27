@@ -15,15 +15,18 @@ test("screenKey names the screen route() draws for a hash", () => {
     ["#/add", "#/discover"],
     ["#/predictions", "#/discover"],
     ["#/g/12", "#/g/12"],
+    ["#/g/12?update", "#/g/12"],
+    ["#/updated", "#/updated"],
     ["#/predict/game/7", "#/predict/game/7"],
     ["#/predict/bgg/5?name=Brass%20Birmingham", "#/predict/bgg/5"],
   ];
   for (const [hash, key] of rows) assert.equal(screenKey(hash), key, hash);
 });
 
-test("isDetail is true for game and prediction pages only", () => {
+test("isDetail is true for game and prediction pages and the end of the Update BGG flow only", () => {
   assert.equal(isDetail("#/g/3"), true);
   assert.equal(isDetail("#/predict/bgg/5"), true);
+  assert.equal(isDetail("#/updated"), true);
   assert.equal(isDetail("#/"), false);
   assert.equal(isDetail("#/watchlist"), false);
   assert.equal(isDetail("#/discover"), false);
@@ -45,8 +48,8 @@ test("Games list, game, Games list returns to the saved position", () => {
   assert.deepEqual(walk(createScrollMemory(), [["#/", 900], ["#/g/1", 0], ["#/"]]), [0, 900]);
 });
 
-test("the position survives several game pages in a row (the Update BGG chain)", () => {
-  assert.deepEqual(walk(createScrollMemory(), [["#/", 900], ["#/g/1", 40], ["#/g/2", 80], ["#/"]]), [0, 0, 900]);
+test("the position survives several game pages in a row and the All done screen (the Update BGG flow)", () => {
+  assert.deepEqual(walk(createScrollMemory(), [["#/", 900], ["#/g/1?update", 40], ["#/g/2?update", 80], ["#/updated", 0], ["#/"]]), [0, 0, 0, 900]);
 });
 
 test("Games list, Watchlist tab, Games tab starts at the top and forgets the position", () => {

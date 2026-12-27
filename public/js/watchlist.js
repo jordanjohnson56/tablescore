@@ -1,6 +1,6 @@
-// Which games the main list, Summary and exports show, the Games list's filter,
-// sort, row number and BGG drift rules, the Watchlist's hints, and the "Copy
-// scores for Claude" text.
+// Which games the main list, Summary and exports show, the row number and BGG
+// drift rules, the Update BGG flow's games, the Watchlist's hints, and the
+// "Copy scores for Claude" text. The Games list's filters and sorts are in list.js.
 // Pure module: no DOM, so the browser, server and tests share it.
 
 import { CRITERIA, finalScore, formatNumber, scoredCount, spread } from "./rubric.js";
@@ -157,70 +157,16 @@ export function bggDrift(game, settings) {
   return f;
 }
 
-/** The Games list's filter chips, in order. Keys are saved in prefs, so they must not change. */
-export const LIST_FILTERS = [
-  { key: "all", label: "All" },
-  { key: "todo", label: "To score" },
-  { key: "scored", label: "Scored" },
-  { key: "owned", label: "Owned" },
-  { key: "wishlist", label: "Wishlist" },
-  { key: "update", label: "Update BGG" },
-  { key: "avoid", label: "Avoid theme" },
-];
-
-/** The Games list's sorts, in order. Keys are saved in prefs, so they must not change. */
-export const LIST_SORTS = [
-  { key: "score", label: "Score" },
-  { key: "name", label: "Name" },
-  { key: "plays", label: "Plays" },
-  { key: "recent", label: "Recent" },
-];
-
-const FILTER_TESTS = {
-  all: () => true,
-  // Nothing to score until the game has been played at least once, and never if marked Won't score.
-  todo: (g, final) => final(g) == null && g.plays > 0 && !g.wontScore,
-  scored: (g, final) => final(g) != null,
-  owned: (g) => g.status === "Owned",
-  wishlist: (g) => g.status === "Wishlist" || g.status === "Want" || g.status === "Want to play",
-  update: (g, final, settings) => bggDrift(g, settings) != null,
-  avoid: (g) => g.avoidTheme,
-};
-
-const SORTERS = {
-  score: (final) => (a, b) => (final(b) ?? -1) - (final(a) ?? -1) || (b.bggRating ?? -1) - (a.bggRating ?? -1),
-  name: () => (a, b) => a.name.localeCompare(b.name),
-  plays: () => (a, b) => b.plays - a.plays,
-  recent: () => (a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""),
-};
-
-/** True when a game passes a Games list filter. An unknown key passes every game. */
-export function matchesFilter(game, filterKey, settings) {
-  return Boolean((FILTER_TESTS[filterKey] || FILTER_TESTS.all)(game, scoreWith(settings), settings));
-}
-
 /**
- * The Games list: the games the main list shows, narrowed by one filter and a
- * case-insensitive name search, then sorted. Unknown keys fall back to All and
- * Score. Returns a new array.
+ * The Update BGG flow's games: every game the main list shows whose BGG rating
+ * needs updating, highest Tablescore first, then by name. The list's filters,
+ * search and sort don't affect it. Returns a new array.
  */
-export function listGames(games, settings, { filter = "all", sort = "score", q = "" } = {}) {
-  const needle = (q || "").trim().toLowerCase();
+export function bggUpdates(games, settings) {
   const final = scoreWith(settings);
   return visibleGames(games, settings)
-    .filter((g) => matchesFilter(g, filter, settings) && (!needle || g.name.toLowerCase().includes(needle)))
-    .sort((SORTERS[sort] || SORTERS.score)(final));
-}
-
-/**
- * The next game after game in list that passes test, wrapping round to the top;
- * never game itself, and null when there is none. A game not in the list
- * searches from the top.
- */
-export function nextInList(list, game, test) {
-  const i = list.findIndex((x) => x.id === game.id);
-  const order = [...list.slice(i + 1), ...list.slice(0, Math.max(i, 0))];
-  return order.find((x) => x.id !== game.id && test(x)) || null;
+    .filter((g) => bggDrift(g, settings) != null)
+    .sort((a, b) => final(b) - final(a) || a.name.localeCompare(b.name));
 }
 
 /**
